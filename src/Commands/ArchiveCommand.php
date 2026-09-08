@@ -371,8 +371,11 @@ class ArchiveCommand extends Command
       $this->database->exec(sprintf("ATTACH DATABASE '%s' AS arc", str_replace("'", "''", $localTmp)));
       $this->ensureShardSchema('arc');
 
-      // Copy this period's rows into the local shard.
-      $copyStmt = $this->database->prepare('INSERT INTO arc.logs SELECT * FROM main.logs WHERE time >= :start AND time < :end');
+      // Copy this period's rows into the local shard. The stored columns are
+      // named explicitly: main carries VIRTUAL generated columns, which
+      // SELECT * would expand and which cannot be inserted.
+      $columns = implode(', ', $this->database->getLogsStoredColumns());
+      $copyStmt = $this->database->prepare("INSERT INTO arc.logs ($columns) SELECT $columns FROM main.logs WHERE time >= :start AND time < :end");
       $copyStmt->execute([':start' => $start, ':end' => $end]);
 
       // Verify against main and capture the shard's actual data extent.
@@ -488,37 +491,15 @@ SQL
   /**
    * Apply the logs table schema and indexes to a database alias.
    *
-   * Keep this in sync with DatabaseService::createSchema()'s logs section.
-   * Shards must match the main schema column-for-column so cross-DB UNION
-   * queries succeed at attach-and-query time.
+   * The table is cloned from the live main.logs definition so shards match
+   * the main schema column-for-column (generated columns included) and
+   * cross-DB UNION queries succeed at attach-and-query time.
+   *
+   * @param string $alias Attached schema name for the shard
    */
   protected function ensureShardSchema(string $alias): void
   {
-    $this->database->exec(<<<SQL
-CREATE TABLE IF NOT EXISTS $alias.logs (
-  id TEXT PRIMARY KEY,
-  time INTEGER NOT NULL,
-  retrieved_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
-  data JSON NOT NULL,
-  client_ip TEXT,
-  resp_status INTEGER,
-  req_user_agent TEXT,
-  req_uri TEXT,
-  orig_host TEXT,
-  country TEXT,
-  req_method TEXT,
-  city TEXT,
-  log_type TEXT,
-  log_severity TEXT,
-  program TEXT,
-  message TEXT,
-  url_arguments TEXT,
-  base_path TEXT,
-  cache_status TEXT,
-  region TEXT
-)
-SQL
-    );
+    $this->database->createLogsTableLike($alias);
     // Critical indexes for time-range and IP queries against shards.
     $this->database->exec("CREATE INDEX IF NOT EXISTS $alias.idx_time_method ON logs(time, req_method) WHERE req_method IS NOT NULL");
     $this->database->exec("CREATE INDEX IF NOT EXISTS $alias.idx_client_ip_time ON logs(client_ip, time) WHERE client_ip IS NOT NULL");

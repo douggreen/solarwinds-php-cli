@@ -56,6 +56,11 @@ fewer files and don't mind a larger local window.
 
 Shards are named `logs-2026-06.db` (monthly) or `logs-2026-W26.db` (weekly).
 
+Each shard's `logs` table is cloned from the live main table definition, so it
+carries every column main has, including the generated columns added by
+`bin/migrate-database`. That keeps `SELECT *` unions across main and shards
+aligned without a second copy of the schema to maintain.
+
 ## Why build locally and copy (not write directly to storage)
 
 Shards are built on local disk and then **copied** to `longterm_storage`,

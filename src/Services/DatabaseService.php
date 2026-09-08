@@ -609,6 +609,58 @@ SQL;
   }
 
   /**
+   * Create a logs table in an attached schema that mirrors main.logs.
+   *
+   * Reads the live CREATE TABLE text from sqlite_master instead of keeping a
+   * second copy of the DDL, so the clone carries every column main has,
+   * including VIRTUAL generated columns added later by migrateSchema().
+   * Identical column order is what lets SELECT * UNION ALL across main and
+   * an archive shard line up.
+   *
+   * @param string $schema Attached schema name (e.g. 'arc')
+   * @throws \RuntimeException If the main logs definition cannot be read
+   */
+  public function createLogsTableLike(string $schema): void
+  {
+    $sql = $this->db->query("SELECT sql FROM main.sqlite_master WHERE type = 'table' AND name = 'logs'")->fetchColumn();
+    if (!is_string($sql) || $sql === '') {
+      throw new \RuntimeException('Cannot read the logs table definition from the main database.');
+    }
+    $cloned = preg_replace(
+      '/^\s*CREATE\s+TABLE\s+("logs"|`logs`|\[logs\]|logs)\b/i',
+      "CREATE TABLE IF NOT EXISTS $schema.logs",
+      $sql,
+      1,
+      $count
+    );
+    if ($count !== 1) {
+      throw new \RuntimeException('Unexpected logs table definition: ' . substr($sql, 0, 60));
+    }
+    $this->db->exec($cloned);
+  }
+
+  /**
+   * Names of the stored (non-generated) columns of main.logs, in table order.
+   *
+   * Generated columns cannot be written, and SELECT * expands them, so a row
+   * copy between logs tables must name these columns explicitly.
+   *
+   * @return string[] Column names
+   */
+  public function getLogsStoredColumns(): array
+  {
+    $columns = [];
+    $result = $this->db->query('PRAGMA main.table_xinfo(logs)');
+    while ($row = $result->fetch(PDO::FETCH_ASSOC)) {
+      // hidden: 0 = ordinary, 2 = generated VIRTUAL, 3 = generated STORED.
+      if ((int) $row['hidden'] === 0) {
+        $columns[] = $row['name'];
+      }
+    }
+    return $columns;
+  }
+
+  /**
    * Insert log entries into database.
    *
    * Stores entire log as JSON. Generated columns automatically extract indexed fields.

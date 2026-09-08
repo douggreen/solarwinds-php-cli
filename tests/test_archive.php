@@ -78,6 +78,10 @@ $mockConfig = new class($testDbPath, $storageDir) extends ConfigurationService {
 };
 
 $db = new DatabaseService($mockConfig);
+// Production databases carry the VIRTUAL generated columns added by
+// bin/migrate-database; a fresh DB does not. Apply them so the archive is
+// exercised against the real column set (SELECT * expands generated columns).
+$db->migrateSchema();
 
 $assert = function(string $name, bool $cond, string $detail = ''): void {
   echo ($cond ? "✅ PASS: " : "❌ FAIL: ") . $name . "\n";
@@ -183,6 +187,20 @@ foreach ($shardFiles as $sf) {
   $shardTotal += $count;
 }
 $assert('shards together contain 9 logs', $shardTotal === 9, "got $shardTotal");
+
+// Shards must mirror main column-for-column (including generated columns) so
+// the archive-spanning UNION ALL view lines up.
+$columnsOf = function(PDO $pdo): array {
+  return array_column($pdo->query('PRAGMA table_xinfo(logs)')->fetchAll(PDO::FETCH_ASSOC), 'name');
+};
+$mainColumns = $columnsOf(new PDO("sqlite:$testDbPath"));
+$shardColumns = $columnsOf(new PDO("sqlite:{$shardFiles[0]}"));
+$assert('shard columns match main columns (' . count($mainColumns) . ')', $shardColumns === $mainColumns,
+  'main=' . count($mainColumns) . ' shard=' . count($shardColumns));
+$db->exec("ATTACH DATABASE '{$shardFiles[0]}' AS chk");
+$unionCount = (int) $db->query('SELECT COUNT(*) FROM (SELECT * FROM main.logs UNION ALL SELECT * FROM chk.logs)')->fetchColumn();
+$db->exec('DETACH DATABASE chk');
+$assert('SELECT * UNION ALL across main and shard works', $unionCount > 1, "got $unionCount");
 echo "\n";
 
 // === Test 4: Re-running archive is idempotent (no errors, no double-move) ===
@@ -212,6 +230,7 @@ $weekConfig = clone $mockConfig;
 })();
 $weekConfig->shardPeriod = 'weekly';
 $weekDb = new DatabaseService($weekConfig);
+$weekDb->migrateSchema();
 // Insert logs in two distinct, fully-aged ISO weeks (~120 and ~127 days ago).
 $weekLogs = [];
 foreach ([120, 127] as $i => $d) {
