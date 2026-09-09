@@ -297,7 +297,7 @@ class AliasCommand extends Command
     }
 
     // List of options where NULL is a valid "present but no value" indicator (VALUE_OPTIONAL options)
-    $nullableOptions = ['vars', 'path', 'cached', 'path-filter'];
+    $nullableOptions = ['vars', 'path', 'cached', 'path-filter', 'tail'];
 
     // Special handling: if we see option '28' = true, this is likely --500 being incorrectly mapped
     // Check if --500 was actually specified by the user

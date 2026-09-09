@@ -437,6 +437,9 @@ bin/solarwinds status --filter-status-code=5 --cols=country    # 5xx errors by c
 # General search
 bin/solarwinds search "error"                                   # Text search for "error"
 bin/solarwinds search "timeout" --cols=host                     # Text search with host column
+bin/solarwinds search "error" --raw --time=1h                   # Print each matching entry as JSON
+bin/solarwinds search 2034071933808738331 --by-id               # Show one entry by its log id
+bin/solarwinds search "Login attempt" --raw --drupal --tail     # Follow new matches live
 
 # Bot analysis with IP verification
 bin/solarwinds bot                                              # Bot traffic with verification (last 15m)
@@ -498,6 +501,43 @@ Supports comprehensive time range options:
   - `--vars=post.name,post.pass` - Access nested JSON fields using dot notation
   - Deep array references work with any nested structure (e.g., `geoip.country_code2`)
 - `--filter=PATTERN` - Client-side regex filtering in format "field:regex" (can be used multiple times, AND logic)
+
+### Search Output Modes
+
+By default `search` groups matches into counts by the requested columns. Three
+options switch it to working with individual entries:
+
+- `--raw` - Print every matching entry as a JSON document instead of grouped
+  counts. Overrides `--cols`, `--drupal`, and `--vars`. Each document carries
+  the stored columns plus the remaining `data` payload, so it is the quickest
+  way to see everything a log line contains.
+- `--by-id` - Treat the search argument as an exact log id and show that single
+  entry, ignoring the time window. The `--drupal` stream prints an id in its
+  middle column, so this is the natural drill-down from a grouped result:
+  ```bash
+  bin/solarwinds search 2034071933808738331 --by-id
+  ```
+- `--tail[=SECONDS]` - Follow new matching entries continuously, like
+  `tail -f`. The first poll backfills the last five minutes; every later poll
+  fetches the trailing 60 seconds straight from the API, stores what is new,
+  and prints any matching entries not yet shown, in time order. Then it
+  sleeps for the interval (default 2 seconds). No time option is needed. A
+  single Ctrl-C stops it. Pair it with `--raw`, or `--raw --drupal` for a
+  substituted watchdog stream:
+  ```bash
+  bin/solarwinds search "cron" --raw --drupal --tail=10
+  bin/solarwinds search --filter-status-code=5 --raw --tail
+  ```
+  Entries appear as soon as SolarWinds makes them retrievable, typically 15
+  to 30 seconds after the event. Tail bypasses sync tracking on purpose: a
+  window fetched the instant it closes is always missing events still being
+  ingested, and recording it as synced would leave a permanent hole. The
+  hourly `sync` cron covers the same span later and fills anything tail
+  missed.
+
+  **Cost:** every poll makes one SolarWinds API request. At the 2 second
+  default that is 1,800 requests an hour, so prefer a longer interval such as
+  `--tail=15` for sessions you intend to leave running.
 
 ### Bot Verification
 

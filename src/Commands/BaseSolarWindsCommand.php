@@ -301,9 +301,34 @@ abstract class BaseSolarWindsCommand extends Command
       // --raw prints whole entries, so the full data blob must be selected
       // (the default projection is HTTP-centric and omits Drupal/JSON payloads).
       'raw' => $input->hasOption('raw') && $input->getOption('raw'),
+      // --tail follow-mode poll interval in seconds (0 = off).
+      'tail' => $this->parseTailInterval($input),
     ];
 
     return $options;
+  }
+
+  /**
+   * Resolve the --tail poll interval in seconds (0 when not following).
+   *
+   * --tail absent -> 0; --tail with no value -> 2s; --tail=N -> max(1, N).
+   *
+   * @param InputInterface $input Command input.
+   * @return int Poll interval in seconds, or 0 when tail mode is off.
+   */
+  protected function parseTailInterval(InputInterface $input): int
+  {
+    if (!$input->hasOption('tail')) {
+      return 0;
+    }
+    $value = $input->getOption('tail');
+    if ($value === FALSE) {
+      return 0;
+    }
+    if ($value === NULL) {
+      return 2;
+    }
+    return max(1, (int) $value);
   }
 
   /**
@@ -326,6 +351,18 @@ abstract class BaseSolarWindsCommand extends Command
         'end_time' => NULL,
         'human_readable' => 'all time (id lookup)',
         'time_option' => 'all',
+      ];
+    }
+
+    // Follow mode manages its own rolling window per poll, so it needs no
+    // up-front time flag; return a placeholder recent window.
+    if ($this->parseTailInterval($input) > 0) {
+      $now = time();
+      return [
+        'start_time' => $now - 300,
+        'end_time' => $now,
+        'human_readable' => 'tail',
+        'time_option' => 'tail',
       ];
     }
 
@@ -920,6 +957,12 @@ abstract class BaseSolarWindsCommand extends Command
    */
   protected function executeSearch(array $sqlQuery, array $options): int
   {
+    // Follow mode: stream new matching entries continuously instead of a
+    // one-shot query. Handles its own signals, sync, and rendering.
+    if (($options['tail'] ?? 0) > 0) {
+      return $this->executeTail($sqlQuery, $options);
+    }
+
     // Register signal handlers for graceful interruption.
     $this->registerSignalHandlers();
 
@@ -1000,6 +1043,174 @@ abstract class BaseSolarWindsCommand extends Command
     }
 
     return Command::SUCCESS;
+  }
+
+  /**
+   * Follow new matching entries continuously (tail -f style).
+   *
+   * Each poll: pull the trailing window straight from the API into the
+   * database (see fetchTailWindow()), query that window, drop anything already
+   * printed (overlapping windows re-surface the same rows), and stream the
+   * rest in time order. Runs until interrupted.
+   *
+   * @param array $sqlQuery Built WHERE clause and params.
+   * @param array $options Parsed options (carries the tail interval, raw, display).
+   * @return int Exit code.
+   */
+  protected function executeTail(array $sqlQuery, array $options): int
+  {
+    // Follow mode only reads, so a single Ctrl-C stops immediately and cleanly
+    // -- no two-stage "press again to force". Async delivery makes it responsive
+    // even while blocked in a poll's sync; aborting a sync is safe (gap
+    // detection refills it next run).
+    if (function_exists('pcntl_signal')) {
+      if (function_exists('pcntl_async_signals')) {
+        pcntl_async_signals(TRUE);
+      }
+      $stop = function () {
+        if (!$this->jsonMode) {
+          $this->io->newLine();
+          $this->io->writeln('<comment>Stopped following.</comment>');
+        }
+        exit(0);
+      };
+      pcntl_signal(SIGINT, $stop);
+      pcntl_signal(SIGTERM, $stop);
+    }
+
+    $interval = (int) ($options['tail'] ?? 2);
+    $contextSec = 300;   // First poll shows this much recent context from the DB.
+    $lookbackSec = 60;   // Every poll fetches this trailing window from the API.
+    $seen = [];          // Printed ids, bounded, for dedupe.
+    $queryFrom = time() - $contextSec;
+
+    if (!$this->jsonMode) {
+      $this->io->writeln(sprintf(
+        '<comment>Following new entries (poll %ds, Ctrl-C to stop)...</comment>',
+        $interval
+      ));
+      $this->io->newLine();
+    }
+
+    while (!self::isInterrupted()) {
+      $now = time();
+
+      // Fetch the trailing window from the API. Bounded to the lookback even
+      // on the first poll so a busy site cannot turn it into a multi-page
+      // backfill; older context comes from the DB. A transient API failure
+      // just costs this poll; the next one re-requests the same window.
+      try {
+        $this->fetchTailWindow(max($queryFrom, $now - $lookbackSec), $now);
+      }
+      catch (\Exception $e) {
+        if (self::isInterrupted()) {
+          break;
+        }
+        if (!$this->jsonMode) {
+          $this->io->writeln(sprintf('<comment>Fetch failed, retrying next poll: %s</comment>', $e->getMessage()));
+        }
+      }
+
+      // Query the same window (id lookups aside, tail always needs the full
+      // entry, so force the data projection on). The window deliberately
+      // reaches back past the last printed row: events are ingested out of
+      // order, so a late arrival can carry an older timestamp than rows
+      // already shown, and only the id set decides what is new.
+      $queryOptions = $options;
+      $queryOptions['time'] = $this->tailWindow($queryFrom, $now);
+      $results = $this->queryDatabase($queryOptions, $sqlQuery['where'], $sqlQuery['params'], TRUE);
+
+      // Drop already-printed rows; keep the rest in chronological order.
+      $fresh = [];
+      foreach ($results as $row) {
+        $id = (string) ($row['id'] ?? '');
+        if ($id !== '' && isset($seen[$id])) {
+          continue;
+        }
+        $fresh[] = $row;
+      }
+      usort($fresh, function ($a, $b) {
+        return ((int) ($a['time'] ?? 0) <=> (int) ($b['time'] ?? 0))
+          ?: strcmp((string) ($a['id'] ?? ''), (string) ($b['id'] ?? ''));
+      });
+
+      foreach ($fresh as $row) {
+        $id = (string) ($row['id'] ?? '');
+        if ($id !== '') {
+          $seen[$id] = TRUE;
+        }
+      }
+
+      if (!empty($fresh)) {
+        $this->displayService->streamBatch($fresh, $options['display'], $this->io);
+      }
+
+      // Next poll re-requests the trailing window so late-ingested events
+      // still surface; the id set keeps them from printing twice.
+      $queryFrom = $now - $lookbackSec;
+
+      // Keep the dedupe set bounded over a long session, but well above the
+      // rows one window can hold so trimming never re-prints a row.
+      if (count($seen) > 20000) {
+        $seen = array_slice($seen, -10000, NULL, TRUE);
+      }
+
+      // Sleep the interval in one-second steps; async SIGINT stops us mid-sleep.
+      for ($i = 0; $i < $interval && !self::isInterrupted(); $i++) {
+        sleep(1);
+      }
+    }
+
+    // Reached only when pcntl is unavailable (no handler); the signal handler
+    // above prints its own stop notice and exits directly.
+    return Command::SUCCESS;
+  }
+
+  /**
+   * Pull a recent window straight from the API into the database.
+   *
+   * Deliberately bypasses syncLogsToDatabase(). The sync tracker marks a
+   * window completed once fetched, but the API needs roughly 15-30 seconds
+   * before an event becomes retrievable, so a window ending at "now" that is
+   * recorded as done leaves a permanent hole nothing refetches. Tail instead
+   * re-requests a short trailing window every poll, relies on insertLogs()'s
+   * id check to drop rows already stored, and records no sync range; the
+   * hourly cron sync later covers the same span through the tracker.
+   *
+   * @param int $start Window start (unix seconds).
+   * @param int $end Window end (unix seconds).
+   * @return int Rows newly inserted.
+   */
+  protected function fetchTailWindow(int $start, int $end): int
+  {
+    // Shared maintenance lock, as syncs take, so an archive's VACUUM cannot
+    // start mid-insert. If an archive already holds it, skip this poll.
+    $lock = $this->lockService->acquire('db-maintenance', FALSE, 5);
+    if ($lock === NULL) {
+      return 0;
+    }
+    $inserted = 0;
+    $this->apiService->retrieveLogs($start, $end, NULL, NULL, function (array $pageLogs) use (&$inserted) {
+      $inserted += $this->databaseService->insertLogs($pageLogs)['inserted'];
+    });
+    return $inserted;
+  }
+
+  /**
+   * Build a bounded time window for a tail poll (never the "all" sentinel).
+   *
+   * @param int $start Window start (unix seconds).
+   * @param int $end Window end (unix seconds).
+   * @return array Time option array for queryDatabase / syncLogsToDatabase.
+   */
+  protected function tailWindow(int $start, int $end): array
+  {
+    return [
+      'start_time' => $start,
+      'end_time' => $end,
+      'time_option' => 'tail',
+      'human_readable' => 'tail',
+    ];
   }
 
   /**

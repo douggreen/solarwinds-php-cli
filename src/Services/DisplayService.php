@@ -804,7 +804,7 @@ class DisplayService
    * @param array $logs Log entries.
    * @param SymfonyStyle $io Console I/O.
    */
-  protected function displayDrupalStream(array $logs, SymfonyStyle $io): void
+  protected function displayDrupalStream(array $logs, SymfonyStyle $io, bool $footer = TRUE): void
   {
     $lastId = '';
     foreach ($logs as $log) {
@@ -823,12 +823,36 @@ class DisplayService
 
     // The middle column is the entry id; show how to expand one to its full
     // record (all fields + the decoded data blob), using a real id as example.
-    if ($lastId !== '') {
+    // Suppressed in follow mode, where the footer would repeat every poll.
+    if ($footer && $lastId !== '') {
       $io->writeln('');
       $io->writeln(sprintf(
         '<comment>Detail:</comment> expand one entry with <info>solarwinds search --sql-where="id=\'%s\'" --raw</info>',
         $lastId
       ));
+    }
+  }
+
+  /**
+   * Render one poll's worth of entries for follow mode (no footer, no headers).
+   *
+   * Uses the same per-entry renderers as --raw: a substituted Drupal message
+   * stream when --drupal is set, otherwise raw JSON per entry.
+   *
+   * @param array $logs New entries this poll (already deduped and ordered).
+   * @param array $displayOptions Display configuration (honors 'drupal').
+   * @param SymfonyStyle $io Console I/O.
+   */
+  public function streamBatch(array $logs, array $displayOptions, SymfonyStyle $io): void
+  {
+    if (empty($logs)) {
+      return;
+    }
+    if (!empty($displayOptions['drupal'])) {
+      $this->displayDrupalStream($logs, $io, FALSE);
+    }
+    else {
+      $this->displayRawJson($logs, $io);
     }
   }
 

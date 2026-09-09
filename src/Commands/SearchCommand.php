@@ -133,12 +133,16 @@ class SearchCommand extends BaseSolarWindsCommand
         <info>solarwinds search "timeout" --cols=host,ip</info>                  # Text search with columns
         <info>solarwinds search "api error" --cols=country</info>                # Text search by country
         <info>solarwinds search --filter-status-code=404 --cols=host,path</info> # Filter-only search
+        <info>solarwinds search "error" --raw --time=1h</info>                   # Each matching entry as JSON
+        <info>solarwinds search 2034071933808738331 --by-id</info>               # One entry by log id
+        <info>solarwinds search "cron" --raw --drupal --tail=10</info>           # Follow new matches live
 ' . self::getTimeRangeHelp() . '
         ')
       ->addArgument('search_term', InputArgument::OPTIONAL, 'Text pattern to search for in logs')
       ->addOption('sql-where', NULL, InputOption::VALUE_REQUIRED, 'Direct SQL WHERE clause (advanced)')
       ->addOption('raw', NULL, InputOption::VALUE_NONE, 'Print each matching log entry as JSON instead of grouped counts (overrides --cols, --drupal, --vars)')
       ->addOption('by-id', NULL, InputOption::VALUE_NONE, 'Treat the argument as an exact log id and show that single entry (ignores the time window)')
+      ->addOption('tail', NULL, InputOption::VALUE_OPTIONAL, 'Follow new matching entries continuously (like tail -f), fetching the latest window from the API each poll; optional interval in seconds (default 2). Best with --raw / --raw --drupal', FALSE)
     ;
 
     // Call parent to set up common options.
