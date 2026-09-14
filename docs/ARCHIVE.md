@@ -75,7 +75,9 @@ database lock.
 > Building the whole shard locally also needs transient local space equal to
 > the shard size. A cleaner long-term approach (e.g. a different on-disk format
 > for cold data, or storage that isn't a network SQLite file) is worth
-> revisiting if archiving becomes central to the workflow.
+> revisiting if archiving becomes central to the workflow. The daily dumps
+> written by `backup` (see [BACKUP.md](BACKUP.md)) are that smaller format
+> for backup purposes; shards remain the queryable tier.
 
 ## Querying archived data
 

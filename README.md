@@ -6,6 +6,8 @@ Professional SolarWinds log analysis tools built with Symfony Console, migrated 
 
 - **README.md** (this file) - Project overview and usage for developers
 - **[EXPLOITS.md](docs/EXPLOITS.md)** - Comprehensive security exploit detection and campaign analysis guide
+- **[ARCHIVE.md](docs/ARCHIVE.md)** - Tiered storage: moving old logs into queryable shard files
+- **[BACKUP.md](docs/BACKUP.md)** - Compact daily dumps of the log history and how to restore them
 - **[CONTRIBUTING.md](docs/CONTRIBUTING.md)** - Developer guidelines and architecture
 - **[TODO.md](docs/TODO.md)** - Remaining features and development roadmap
 - **[tests/README.md](tests/README.md)** - Testing patterns and test scripts
@@ -639,6 +641,25 @@ solarwinds exploits --1d           # Only fetches the missing ~23 hours
 - :white_check_mark: Fast queries for previously fetched data
 - :white_check_mark: Automatic historical backfill
 - :white_check_mark: Scales to months of data
+
+### Archiving and Backup
+
+The database grows without bound unless old logs are moved out. Two commands
+manage that, both driven by `~/.solarwinds.yml` and meant for cron:
+
+- **`archive`** moves logs older than a keep window into weekly or monthly
+  SQLite shard files on longer-term storage. Shards stay queryable: wide time
+  ranges automatically span them. See [ARCHIVE.md](docs/ARCHIVE.md).
+- **`backup`** writes one gzipped JSON-lines file per day of logs, covering
+  both the hot database and the shards, at roughly a twentieth of the SQLite
+  size. **`restore`** reads them back. This is the backup of record; the
+  database file itself does not need backing up. See [BACKUP.md](docs/BACKUP.md).
+
+```bash
+bin/solarwinds archive --dry-run     # What would move to shards
+bin/solarwinds backup --dry-run      # Which days would be dumped
+bin/solarwinds restore --since=2026-06-01 --until=2026-06-30
+```
 
 ## Original Shell Scripts
 

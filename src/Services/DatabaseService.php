@@ -189,6 +189,24 @@ SQL
     );
     $this->db->exec("CREATE INDEX IF NOT EXISTS idx_archive_files_time ON archive_files(start_time, end_time)");
 
+    // Registry of daily backup dump files written by BackupCommand. Reporting
+    // only: RestoreCommand works from the files themselves, so losing this
+    // table (or the whole database) does not affect a restore.
+    $this->db->exec(<<<'SQL'
+CREATE TABLE IF NOT EXISTS backup_files (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  file_path TEXT NOT NULL UNIQUE,
+  day TEXT NOT NULL,
+  start_time INTEGER NOT NULL,
+  end_time INTEGER NOT NULL,
+  record_count INTEGER NOT NULL,
+  size_bytes INTEGER,
+  sha256 TEXT,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+SQL
+    );
+
     // Drop and recreate campaign_analysis with new schema.
     // Data loss is acceptable since campaigns can be regenerated.
     // Migration: Check if we need to recreate (missing columns).
@@ -658,6 +676,50 @@ SQL;
       }
     }
     return $columns;
+  }
+
+  /**
+   * Insert rows that already carry the stored logs columns, skipping ids
+   * that exist.
+   *
+   * Plain CRUD for restoring backup dumps: rows are written exactly as given
+   * (any stored column missing from a row becomes NULL) with no parsing or
+   * field extraction, unlike insertLogs(), which expects raw API entries.
+   *
+   * @param array $rows Rows keyed by stored column name
+   * @return int Rows actually inserted (existing ids are ignored)
+   */
+  public function insertStoredRows(array $rows): int
+  {
+    if (empty($rows)) {
+      return 0;
+    }
+    $columns = $this->getLogsStoredColumns();
+    $placeholders = implode(', ', array_map(fn($c) => ':' . $c, $columns));
+    $stmt = $this->db->prepare(sprintf(
+      'INSERT OR IGNORE INTO logs (%s) VALUES (%s)',
+      implode(', ', $columns),
+      $placeholders
+    ));
+
+    $this->db->exec('BEGIN IMMEDIATE');
+    try {
+      $inserted = 0;
+      foreach ($rows as $row) {
+        $params = [];
+        foreach ($columns as $column) {
+          $params[':' . $column] = $row[$column] ?? NULL;
+        }
+        $stmt->execute($params);
+        $inserted += $stmt->rowCount();
+      }
+      $this->db->exec('COMMIT');
+      return $inserted;
+    }
+    catch (\Throwable $e) {
+      $this->db->exec('ROLLBACK');
+      throw $e;
+    }
   }
 
   /**

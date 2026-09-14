@@ -631,6 +631,26 @@ class ConfigurationService
   }
 
   /**
+   * Get backup configuration with defaults.
+   *
+   * Backup writes one compressed JSON-lines file per UTC day of logs to
+   * storage, covering both the hot table and archived shards. Disabled by
+   * default; the rest of the values only matter when enabled=TRUE.
+   *
+   * @return array{enabled: bool, storage: string, settle_days: int}
+   */
+  public function getBackupConfig(): array
+  {
+    $config = $this->config['backup'] ?? [];
+    return [
+      'enabled' => (bool) ($config['enabled'] ?? FALSE),
+      'storage' => (string) ($config['storage'] ?? ''),
+      // Days a day must be old before it is dumped, so late syncs have landed.
+      'settle_days' => max(0, (int) ($config['settle_days'] ?? 2)),
+    ];
+  }
+
+  /**
    * Get API retention limit in seconds.
    *
    * Returns the maximum time range that the SolarWinds API retains data.

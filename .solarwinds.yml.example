@@ -24,6 +24,20 @@ cms: drupal
 database:
   path: ~/.solarwinds/logs.db        # Default SQLite database location
 
+# Optional: Tiered storage (see docs/ARCHIVE.md). Off unless enabled.
+archive:
+  enabled: false
+  local_keep_days: 60                # Rolling window kept in the main database
+  longterm_storage: /path/to/archive # Where shard files live (e.g. a NAS mount)
+  shard_period: weekly               # weekly | monthly
+  fail_on_unavailable: true          # Error if storage is missing at archive time
+
+# Optional: Daily backup dumps (see docs/BACKUP.md). Off unless enabled.
+backup:
+  enabled: false
+  storage: /path/to/backup           # Where logs-YYYY-MM-DD.jsonl.gz files live
+  settle_days: 2                     # Only dump days at least this old
+
 # Optional: Site definitions for multi-site filtering
 # Note: Sites are keyed by hostname, not a list
 sites:

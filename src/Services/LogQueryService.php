@@ -385,4 +385,60 @@ class LogQueryService
       $this->closeSource();
     }
   }
+
+  /**
+   * Stream every stored column of each log in [since, until) to a callback.
+   *
+   * Spans archived shards like the other query methods. Rows are delivered
+   * one at a time in (time, id) order and never accumulated, so a full day
+   * of logs can be exported in constant memory. The range is half-open so
+   * adjacent day buckets never overlap.
+   *
+   * @param int $since Start time, inclusive (unix timestamp)
+   * @param int $until End time, exclusive (unix timestamp)
+   * @param callable $onRow Called with each row (assoc array of stored columns)
+   * @return int Number of rows delivered
+   */
+  public function streamLogs(int $since, int $until, callable $onRow): int
+  {
+    $source = $this->openSource($since, $until);
+    try {
+      $columns = implode(', ', $this->database->getLogsStoredColumns());
+      $stmt = $this->database->prepare("SELECT $columns FROM $source WHERE time >= :since AND time < :until ORDER BY time ASC, id ASC");
+      $stmt->execute([':since' => $since, ':until' => $until]);
+      $count = 0;
+      while ($row = $stmt->fetch(\PDO::FETCH_ASSOC)) {
+        $onRow($row);
+        $count++;
+      }
+      // Release the cursor before closeSource() DETACHes any shard.
+      $stmt->closeCursor();
+      $stmt = NULL;
+      return $count;
+    }
+    finally {
+      $this->closeSource();
+    }
+  }
+
+  /**
+   * Earliest log timestamp across the hot table and registered shards.
+   *
+   * @return int|null Unix timestamp, or NULL when there are no logs at all
+   */
+  public function getEarliestTime(): ?int
+  {
+    $hot = $this->database->query('SELECT MIN(time) FROM logs')->fetchColumn();
+    $earliest = ($hot === NULL || $hot === FALSE) ? NULL : (int) $hot;
+    try {
+      $arc = $this->database->query('SELECT MIN(start_time) FROM archive_files')->fetchColumn();
+      if ($arc !== NULL && $arc !== FALSE && ($earliest === NULL || (int) $arc < $earliest)) {
+        $earliest = (int) $arc;
+      }
+    }
+    catch (\PDOException $e) {
+      // archive_files table may not exist on older databases.
+    }
+    return $earliest;
+  }
 }

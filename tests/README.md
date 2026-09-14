@@ -43,6 +43,11 @@ Direct service and functionality tests.
 - `test_gap_calculation.php` - Time gap detection and range calculation
 - `test_cross_timeframe.php` - Cross-timeframe data handling
 
+**Archive and Backup Tests:**
+- `test_archive.php` - Archive pipeline end-to-end on a throwaway database, including shard schema parity with main
+- `test_archive_query.php` - Queries transparently span archived shards
+- `test_backup_restore.php` - Backup dumps every settled day (hot and archived), restore reproduces every stored column
+
 **Running PHP Tests:**
 ```bash
 # Run specific test

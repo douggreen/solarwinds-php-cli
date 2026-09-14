@@ -109,6 +109,8 @@ use SolarWinds\Commands\ExploitsCommand;
 use SolarWinds\Commands\SearchCommand;
 use SolarWinds\Commands\StatusCommand;
 use SolarWinds\Commands\ArchiveCommand;
+use SolarWinds\Commands\BackupCommand;
+use SolarWinds\Commands\RestoreCommand;
 use SolarWinds\Commands\SyncCommand;
 use SolarWinds\Commands\SyncStatusCommand;
 use SolarWinds\Commands\AliasCommand;
@@ -133,8 +135,10 @@ class SolarWindsApplication extends Application
     // Register core commands.
     $this->addCommands([
       new ArchiveCommand(),
+      new BackupCommand(),
       new BotCommand(),
       new ExploitsCommand(),
+      new RestoreCommand(),
       new SearchCommand(),
       new StatusCommand(),
       new SyncCommand(),
