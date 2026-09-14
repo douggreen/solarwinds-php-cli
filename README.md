@@ -360,6 +360,9 @@ aliases:
   # Security and blocking analysis
   ban: status --filter-status-code=403 --cols=host,ip --time=1d
 
+  # Security threat detection: only attacks that got past the edge
+  origin: exploits --origin-only --time=1d
+
   # Security threat detection (with client-side filtering)
   xss: 'search --filter="req_uri:\?.*</?script" --cols=host,path --time=1d'
   sql-injection: 'search --filter="req_uri:\?.*(select[\s\*\(]+|insert[\s\*\(]+|update[\s\*\(]+|delete[\s\*\(]+|union[\s\*\(]+|drop[\s\*\(]+)" --cols=host,path --time=1d'
