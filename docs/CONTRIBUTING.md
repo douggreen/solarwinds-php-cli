@@ -93,12 +93,10 @@ public function insertLogs(array $logs) { } // Simple CRUD only
 - Document the base class contract clearly
 
 **BaseSolarWindsCommand Pattern:**
-All commands extend `BaseSolarWindsCommand` and implement three abstract methods:
+Log-analysis commands extend `BaseSolarWindsCommand` and implement one abstract method, overriding the protected hooks (option parsing, validation, display) they need:
 
 ```php
-abstract protected function buildSearchQuery(array $options): string;
-abstract protected function parseScriptSpecificOptions(InputInterface $input): array;
-abstract protected function validateQuery(string $query, array $options): void;
+abstract protected function buildSearchQuery(array $options): array;
 ```
 
 This ensures:
@@ -345,8 +343,7 @@ The project uses manual test scripts rather than a formal testing framework. See
 ### Implementation Checklist
 
 1. **Extend BaseSolarWindsCommand**
-2. **Implement three abstract methods:**
-   - `buildSearchQuery()` - Build SolarWinds query from options
+2. **Implement `buildSearchQuery()`** - the one abstract method - and override the protected hooks you need:
    - `parseScriptSpecificOptions()` - Parse command-specific arguments
    - `validateQuery()` - Validate query and options for consistency
 

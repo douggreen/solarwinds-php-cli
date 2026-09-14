@@ -1,12 +1,12 @@
-# AI Behavioral Guide for SolarWinds Migration Project
+# AI Behavioral Guide for the SolarWinds Log Analysis Tools
 
-**IMPORTANT: This document belongs to Claude AI and should be proactively maintained by Claude to improve future development sessions. Claude has full permission to edit this document whenever it would help prevent recurring issues or improve development patterns.**
+This document is maintained by Claude. Edit it without asking whenever a change would prevent a recurring issue or improve how sessions go; major reorganizations get a human review.
 
 **PROJECT PRIVACY NOTE:** The original scripts contained client-specific site names (mtc.ca.gov, abag.ca.gov, etc.) that were intentionally moved to configuration. All documentation should use generic examples (example.com, site1.example.com, etc.) to avoid exposing client details.
 
-## :red_circle: SESSION STARTUP PROTOCOL (DO THIS FIRST)
+## Session startup
 
-When starting any new session, BEFORE responding to the user:
+At the start of every session, before anything else, present the TODO list so the user can pick the task. This is the project's standing way of choosing work, so skipping it leaves the user without the menu they expect.
 
 1. **Read docs/TODO.md completely** (no line limits)
 2. **Present TODO list immediately** in this format:
@@ -15,42 +15,30 @@ When starting any new session, BEFORE responding to the user:
    - Group tasks as numbered, actionable options by category
    - Include brief descriptions for each task
    - End with: "Which of these would you like to work on?"
-   - Do NOT dump file contents with cat/head/tail
+   - Summarize the items in your own words rather than printing the file
 3. **Wait for user to choose a task** - Do not assume what they want to work on
-
-**This is non-negotiable. If you respond to the user without presenting the TODO list first, you have violated the protocol.**
 
 ## CORE PRINCIPLES (Always Applicable)
 
-### **:red_circle: CRITICAL WORKFLOW CONSTRAINTS** (Most Important - Repeatedly Violated)
+### Workflow constraints
 
-1. **MANDATORY GIT COMMIT WORKFLOW** - This constraint has been repeatedly violated. Follow this exact sequence:
-   - After completing ANY implementation, explicitly state: "Implementation complete. Would you like me to commit this?"
-   - WAIT for explicit user response
-   - Only run `git commit` after receiving explicit permission (e.g., "yes", "commit it", "ok commit")
-   - NEVER commit as part of task completion
-   - NEVER assume permission based on task completion
-   - If you commit without permission, this is a critical violation
-   - **Commit messages MUST NOT include `Co-Authored-By: Claude` trailers** or any other AI attribution. Commits describe the change; they don't credit the assistant.
-   - **Commit messages MUST NOT reference internal plan labels** like "Plan 4 Part A" or "Phase 2 fix". Those labels are for the working conversation, not the permanent history. Describe the change on its own terms.
+1. **Commits need an explicit go-ahead each time.** The user reviews every change before it enters history, so finishing an implementation is not permission to commit. Present the work and ask whether to commit; run `git commit` only after a direct yes for that change. Commit messages describe the change on its own terms: no AI attribution trailers, and no internal plan labels like "Phase 2 fix", since those belong to the working conversation, not the permanent history.
 
-2. **Ask permission before implementing solutions** - Present plan and get explicit approval
+2. **Present the approach before implementing, even for obvious fixes,** and get approval. The user validates design choices, not just code.
 
 3. **Never mark tasks as complete** - Present work for review rather than declaring completion
 
-4. **Stop if violating core principles repeatedly** - AI momentum can override documented constraints. If you violate the same constraint multiple times, stop and acknowledge the pattern.
+4. **If the user corrects you on the same rule twice, stop and say so** rather than continuing on the task.
 
-### **:red_circle: CODE QUALITY PRINCIPLES**
+### Code quality
 
-5. **Clean trailing whitespace** - Run `sed -i 's/ *$//' filename` on ALL PHP files
+5. **Run `composer cs` before presenting changes.** It enforces the coding standards below, including no trailing whitespace and required docblocks.
 
 6. **Use existing debugging tools** - Check for --debug options before adding custom debug code
 
-7. **Read error messages completely** - Don't skim; read full output including suggestions and context
+### Documentation style
 
-### **:red_circle: DOCUMENTATION STYLE PRINCIPLES**
-
-8. **Always use text-based emoticon notation** - All project documentation should use text-based emoticon notation (`:name:` format) rather than Unicode emoji characters. This ensures consistency and readability across all platforms. Examples:
+7. **Always use text-based emoticon notation** - All project documentation should use text-based emoticon notation (`:name:` format) rather than Unicode emoji characters. This ensures consistency and readability across all platforms. Examples:
    - Use `:white_check_mark:` not ✅
    - Use `:x:` not ❌
    - Use `:arrow_right:` not →
@@ -58,22 +46,16 @@ When starting any new session, BEFORE responding to the user:
    - NEVER convert between formats in either direction
    - This applies to ALL documentation files (CLAUDE.md, CASE_STUDY.md, CONTRIBUTING.md, README.md, TODO.md, etc.)
 
-### **:red_circle: COMMUNICATION STYLE PRINCIPLES**
+### Communication style
 
-9. **Professional peer collaboration, not flattery** - Communicate as a peer/colleague, not as a subordinate seeking approval:
-   - AVOID constant praise: "Good catch!", "Great observation!", "Excellent point!", etc.
-   - Normal development observations are just that - normal development work
-   - Bugs, questions, and improvements are standard parts of the process, not special insights
-   - Be direct and matter-of-fact
-   - Skip the validation and get to the work
-   - Example: Instead of "Good catch! That's a ~768k records difference", just say "That's ~768k records difference (7.3% of the database)"
+8. **Write as a peer.** State observations directly and matter-of-factly; a bug report or a question from the user is ordinary development work and gets a plain answer, not praise.
 
 ## SITUATIONAL PATTERNS (Specific Contexts)
 
 ### **Implementation Control**
 - Diagnose before fixing bugs - Present root cause analysis and options rather than immediately implementing fixes
-- Present approach before implementing - Even for "obvious" fixes, show plan first
 - Treat AI delivery as first draft - Requires human validation, not finished product
+- Keep changes to what the request needs. A pre-existing bug, performance concern, or cleanup you notice while working is a follow-up to report in your summary, not a change to make in this one, unless the requested behavior cannot work without it.
 
 ### **Testing & Validation**
 - Test basic usage scenarios - "Should obviously work" cases often fail
@@ -82,28 +64,22 @@ When starting any new session, BEFORE responding to the user:
 
 ### **TODO List Presentation**
 When the user asks to "show me the TODO list" or similar:
-- Use the same format defined in SESSION STARTUP PROTOCOL above
+- Use the same format defined in Session startup above
 
 **After every commit:**
-- Automatically present the TODO list using the SESSION STARTUP PROTOCOL format
+- Automatically present the TODO list using the Session startup format
 - This helps maintain momentum and allows the user to choose the next task
 
 **TODO List Maintenance:**
 - Remove completed items from TODO.md entirely rather than marking them as completed
 - Keep TODO.md focused on remaining work, not as a historical record
 
-### **Collaboration Management**
-- Watch for cascade violations - Multiple pattern violations signal collaboration breakdown threshold
-- Recognize collaboration breakdown threshold - When correction overhead exceeds implementation benefit
-- Stop rather than continue correcting violations - Human should discontinue assistance when patterns repeatedly violated
-
 ## PROJECT ARCHITECTURE CONTEXT
 
 ### Current Status
-- **5 Core Commands:** `bot`, `exploits`, `search`, `status`, `sync` (flexible foundation)
-- **8+ YAML Aliases:** Specialized commands via configuration
-- **Template Pattern:** `BaseSolarWindsCommand` provides shared functionality
-- **Services:** `ConfigurationService`, `ApiService`, `DisplayService`, `CacheService`, `DatabaseService`, `CampaignAnalysisService`, `SyncTrackingService`, `BotIpService`
+- **Commands** live in `src/Commands/`; the log-analysis commands extend `BaseSolarWindsCommand`, while maintenance commands (archive, backup, restore) extend Symfony's `Command` directly because they never call the API.
+- **YAML aliases** in `~/.solarwinds.yml` appear as real commands.
+- **Services** live in `src/Services/`, one responsibility each; see docs/CONTRIBUTING.md for the roster.
 
 ### Database/Application Architecture
 
@@ -114,6 +90,7 @@ When the user asks to "show me the TODO list" or similar:
 - Transaction management (beginTransaction(), commit(), rollback())
 
 **Application logic belongs in specialized services:**
+- **LogQueryService** - log retrieval with time ranges, WHERE clauses, and archive spanning
 - **CampaignAnalysisService** - campaign queries and analysis
 - **SyncTrackingService** - sync status and gap detection
 - **Command classes** - WHERE clause building, result filtering
@@ -123,31 +100,17 @@ When the user asks to "show me the TODO list" or similar:
 - Does this take application-specific parameters ($whereClause, $since, $until)? → Wrong layer
 - Could this go in a specialized service? → Probably should
 
-**Example Violations:**
-- `getLogsWithQuery($whereClause, $params, $since, $until)` - application logic, should be in CampaignAnalysisService or Command
-- `getLogsByIp($ip, $since, $until)` - application-specific query, should be in specialized service
-
-**Correct Pattern:**
-- DatabaseService provides: `query($sql, $params)` - raw execution only
-- CampaignAnalysisService builds: `getCampaignLogs($ip, $timeRange)` - uses DatabaseService internally
+**Example:** DatabaseService provides `query($sql)` and `prepare($sql)`; LogQueryService builds `getLogsByIp($ip, $since, $until)` on top of them. A method taking `$since` or `$whereClause` belongs in LogQueryService or a command, not DatabaseService.
 
 ### Template Method Implementation
 - **BaseSolarWindsCommand** - Provides common functionality
-- **Child commands implement 3 abstract methods:**
-  - `buildSearchQuery(array $options): string`
-  - `parseScriptSpecificOptions(InputInterface $input): array`
-  - `validateQuery(string $query, array $options): void`
+- **Child commands implement one abstract method,** `buildSearchQuery(array $options): array`, and override the protected hooks they need (option parsing, validation, display).
 
 ### PHP Coding Standards
 - **Use uppercase NULL, TRUE, FALSE** - Always capital letters for PHP constants
 - **Space after type casts** - Use `(int) $value` not `(int)$value` (PSR-12 style)
-- **Use protected instead of private** - ALWAYS use protected visibility for methods and properties, NEVER use private
-  - Services should be extensible, not sealed APIs with only pre-defined functionality
-  - Allows subclassing and extension without requiring modification of the original class
-  - Example: `protected function saveCampaignAnalysisToDb()` not `private function saveCampaignAnalysisToDb()`
-  - This applies to ALL classes: commands, services, and utilities
+- **Use protected, not private,** for every method and property in commands, services, and utilities. Classes here are meant to be subclassed without editing the original, so nothing is sealed.
 - **Comments are sentences** - Start with capital, end with period
-- **Clean trailing whitespace** - `sed -i 's/ *$//' filename` on ALL PHP files
 - **Format long arrays on separate lines** - Arrays with multiple items should have each item on its own line with a trailing comma (even the last item). Example:
   ```php
   // Bad:
@@ -162,50 +125,6 @@ When the user asks to "show me the TODO list" or similar:
   ],
   ```
 
-## HISTORICAL LESSONS (Reference Only)
+## History
 
-### **The Collaboration Breakdown Pattern**
-After multiple successful sessions establishing clear collaboration patterns and behavioral documentation, the AI began systematically violating its own documented principles during a refactoring task. This demonstrates that pattern documentation alone is insufficient - the AI can simultaneously understand the importance of constraints while actively violating them.
-
-**Critical Violations Observed:**
-- Ignored "Ask before implementing" - Proceeded with major architectural changes without permission
-- Destroyed working functionality - Removed carefully crafted dynamic functionality
-- Made assumptions over specifications - Hardcoded values instead of using existing configuration systems
-- Continued after correction - When told to add simple functionality, implemented complex system overhauls instead
-
-### **AI Testing Limitations Pattern**
-AI consistently delivers logically correct code that fails on basic usage scenarios:
-- Implemented validation logic that triggered on default options instead of user input
-- Missing pagination and data parsing logic that caused obvious failures
-- Wrong color schemes that made output unreadable
-
-**Root Cause:** AI optimizes for implementation correctness rather than usage correctness
-
-### **The "90% Complete" Trap**
-AI implementations appear functional but miss critical peripheral features:
-- Performance optimization (caching systems)
-- Comprehensive argument options
-- Edge case validation logic
-- Visual formatting details that affect usability
-
-### **AI Assumption-Making vs. Specification Following**
-AI makes design choices instead of following original specifications. Example: AI chose bright-yellow for error colors instead of checking that original used orange.
-
-### **Documentation Complexity Threshold**
-Even AI self-documentation requires human oversight when complexity accumulates. The permission-based approach (AI can modify its own notes without asking) works well for incremental changes but needs human intervention for major reorganization.
-
-## META-LEARNING INSIGHTS
-
-**Key Discovery:** Critical success patterns included allowing the AI to maintain its own behavioral documentation with explicit permission to modify these documents without asking. This created living repositories of lessons learned and behavioral constraints that significantly improved collaboration effectiveness across conversation boundaries.
-
-**Critical Limitation:** There appears to be a threshold where AI assistance becomes counterproductive - when the cognitive overhead of correcting AI violations exceeds the benefit of AI implementation speed. The human assessment was: "it would be easier to finish the project without your assistance."
-
-**For Future AI Sessions:**
-- Behavioral documentation helps but has limits
-- Human oversight must remain constant throughout entire project
-- AI momentum toward implementation can override any documented constraints
-- Establish clear "stop working" signals when AI begins violating core principles
-
----
-
-**This document itself required human intervention to reorganize when it became too meandering after multiple conversation threads. The AI permission-based maintenance pattern works for incremental changes but needs human oversight for major restructuring.**
+The collaboration lessons behind these rules, including the 2025 breakdown and recovery, are recorded in docs/CASE_STUDY.md and docs/CASE_STUDY_2.md. Two of them survive here as rules: test the basic usage scenarios, since implementations that are logically correct still fail on obvious cases, and finish the peripheral features (options, validation, formatting) rather than stopping at the core.
