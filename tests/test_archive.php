@@ -16,9 +16,11 @@ require_once __DIR__ . '/../vendor/autoload.php';
 
 use SolarWinds\Services\ConfigurationService;
 use SolarWinds\Services\DatabaseService;
+use SolarWinds\Services\LockService;
 use SolarWinds\Commands\ArchiveCommand;
 use Symfony\Component\Console\Tester\CommandTester;
 use Symfony\Component\Console\Application;
+use Symfony\Component\Console\Style\SymfonyStyle;
 
 $testDir = '/tmp/solarwinds-archive-test-' . uniqid();
 mkdir($testDir, 0755, TRUE);
@@ -137,6 +139,9 @@ $cmd = new class($mockConfig, $db) extends ArchiveCommand {
     parent::__construct();
     $this->config = $config;
     $this->database = $database;
+    // Lock next to the test database, not the real one, so a maintenance job
+    // on the live database cannot block the test.
+    $this->lock = new LockService($config);
   }
 };
 $app = new Application();
@@ -251,6 +256,9 @@ $weekCmd = new class($weekConfig, $weekDb) extends ArchiveCommand {
     parent::__construct();
     $this->config = $config;
     $this->database = $database;
+    // Lock next to the test database, not the real one, so a maintenance job
+    // on the live database cannot block the test.
+    $this->lock = new LockService($config);
   }
 };
 (new CommandTester($weekCmd))->execute([]);
@@ -261,8 +269,108 @@ $weekMain = (int) $weekDb->query('SELECT COUNT(*) FROM logs')->fetchColumn();
 $assert('weekly archive emptied main', $weekMain === 0, "got $weekMain");
 echo "\n";
 
+// === Test 6: A period failure surfaces as a non-zero exit via exception ===
+echo "=== Test 6: Period failure is fatal ===\n";
+$failDir = '/tmp/solarwinds-archive-test-fail-' . uniqid();
+mkdir("$failDir/storage", 0755, TRUE);
+$failConfig = clone $mockConfig;
+(function() use ($failConfig, $failDir) {
+  $r = new ReflectionObject($failConfig);
+  $r->getProperty('testDbPath')->setValue($failConfig, "$failDir/main.db");
+  $r->getProperty('storageDir')->setValue($failConfig, "$failDir/storage");
+})();
+$failDb = new DatabaseService($failConfig);
+$failDb->insertLogs([[
+  'id' => 'fail-1',
+  'time' => gmdate('Y-m-d\TH:i:s\Z', $now - 120 * 86400),
+  'message' => json_encode(['client_ip' => '1.2.3.4', 'req_uri' => '/x']),
+]]);
+$failCmd = new class($failConfig, $failDb) extends ArchiveCommand {
+  /**
+   * Inject the mocked config and database into the command under test.
+   */
+  public function __construct(ConfigurationService $config, DatabaseService $database) {
+    parent::__construct();
+    $this->config = $config;
+    $this->database = $database;
+    // Lock next to the test database, not the real one, so a maintenance job
+    // on the live database cannot block the test.
+    $this->lock = new LockService($config);
+  }
+
+  /**
+   * Simulate a period that cannot be archived (e.g. storage copy failed).
+   */
+  protected function archivePeriod(array $bucket, string $storage, bool $dryRun, SymfonyStyle $io, bool $jsonMode): array {
+    return ['key' => $bucket['key'], 'status' => 'error', 'rows_moved' => 0, 'error' => 'simulated copy failure'];
+  }
+};
+$threw = NULL;
+try {
+  (new CommandTester($failCmd))->execute([]);
+}
+catch (RuntimeException $e) {
+  $threw = $e->getMessage();
+}
+$assert('period failure throws (non-zero exit under cron)', $threw !== NULL);
+$assert('exception names the period and the cause', $threw !== NULL && str_contains($threw, 'simulated copy failure'), (string) $threw);
+$failMain = (int) $failDb->query('SELECT COUNT(*) FROM logs')->fetchColumn();
+$assert('nothing deleted when the period failed', $failMain === 1, "got $failMain");
+echo "\n";
+
+// === Test 7: VACUUM is skipped when the disk lacks twice the DB size ===
+echo "=== Test 7: VACUUM guard ===\n";
+$lowDir = '/tmp/solarwinds-archive-test-low-' . uniqid();
+mkdir("$lowDir/storage", 0755, TRUE);
+$lowConfig = clone $mockConfig;
+(function() use ($lowConfig, $lowDir) {
+  $r = new ReflectionObject($lowConfig);
+  $r->getProperty('testDbPath')->setValue($lowConfig, "$lowDir/main.db");
+  $r->getProperty('storageDir')->setValue($lowConfig, "$lowDir/storage");
+})();
+$lowDb = new DatabaseService($lowConfig);
+$lowDb->insertLogs([[
+  'id' => 'low-1',
+  'time' => gmdate('Y-m-d\TH:i:s\Z', $now - 120 * 86400),
+  'message' => json_encode(['client_ip' => '1.2.3.4', 'req_uri' => '/x']),
+]]);
+$lowCmd = new class($lowConfig, $lowDb) extends ArchiveCommand {
+  /**
+   * Inject the mocked config and database into the command under test.
+   */
+  public function __construct(ConfigurationService $config, DatabaseService $database) {
+    parent::__construct();
+    $this->config = $config;
+    $this->database = $database;
+    // Lock next to the test database, not the real one, so a maintenance job
+    // on the live database cannot block the test.
+    $this->lock = new LockService($config);
+  }
+
+  /**
+   * Pretend the volume has only one byte free.
+   */
+  protected function freeDiskSpace(string $dbPath): int {
+    return 1;
+  }
+};
+$lowTester = new CommandTester($lowCmd);
+$lowExit = $lowTester->execute(['--json' => TRUE]);
+$lowOut = json_decode($lowTester->getDisplay(), TRUE);
+$assert('archive still succeeds when VACUUM is skipped', $lowExit === 0);
+$assert('VACUUM reported as skipped for low disk', ($lowOut['vacuum']['status'] ?? '') === 'skipped_low_disk', json_encode($lowOut['vacuum'] ?? NULL));
+$assert('the period itself was archived', ($lowOut['results'][0]['status'] ?? '') === 'archived');
+echo "\n";
+
 // === Cleanup ===
 echo "=== Cleanup ===\n";
+foreach ([$failDir, $lowDir] as $d) {
+  $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($d, FilesystemIterator::SKIP_DOTS), RecursiveIteratorIterator::CHILD_FIRST);
+  foreach ($it as $f) {
+    $f->isDir() ? @rmdir($f->getPathname()) : @unlink($f->getPathname());
+  }
+  @rmdir($d);
+}
 foreach (array_merge(glob("$testDir/*"), glob("$testDir/archive-tmp/*")) as $f) {
   if (is_file($f)) @unlink($f);
 }

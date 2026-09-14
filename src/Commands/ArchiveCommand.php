@@ -14,7 +14,8 @@
  *   4. Register in archive_files
  *   5. DELETE archived rows from main
  *   6. DETACH
- * Followed by a single VACUUM on the main DB to reclaim space.
+ * Followed by a VACUUM on the main DB when something was archived and the
+ * disk has room for it (see reclaimSpace()).
  *
  * Idempotent: re-runs are safe. INSERT OR IGNORE handles already-archived
  * rows; the count verification catches partial-copy bugs before delete.
@@ -183,40 +184,122 @@ class ArchiveCommand extends Command
       }
     }
 
-    if (!$dryRun) {
-      // Reclaim space in main DB.
-      if (!$json) {
-        $io->section('Reclaiming space');
-        $io->text('Running VACUUM on main DB…');
-      }
-      $dbPath = $this->config->getDatabasePath();
-      clearstatcache(TRUE, $dbPath);
-      $sizeBefore = filesize($dbPath);
-      $this->database->exec('VACUUM');
-      // PHP caches stat() results per path; without clearing, filesize() would
-      // return the pre-VACUUM size and report "saved 0 B" even when the file
-      // shrank substantially.
-      clearstatcache(TRUE, $dbPath);
-      $sizeAfter = filesize($dbPath);
-      if (!$json) {
-        $io->text(sprintf('Main DB: %s → %s (saved %s)',
-          $this->humanBytes($sizeBefore),
-          $this->humanBytes($sizeAfter),
-          $this->humanBytes(max(0, $sizeBefore - $sizeAfter))
-        ));
+    $totalRows = array_sum(array_column($results, 'rows_moved'));
+    $failed = [];
+    foreach ($results as $result) {
+      if ($result['status'] === 'error') {
+        $failed[] = "{$result['key']}: {$result['error']}";
       }
     }
 
+    $vacuum = NULL;
+    if (!$dryRun) {
+      $vacuum = $this->reclaimSpace($totalRows, $io, $json);
+    }
+
     if ($json) {
-      $output->writeln(json_encode(['results' => $results], JSON_PRETTY_PRINT));
+      $output->writeln(json_encode(['results' => $results, 'vacuum' => $vacuum], JSON_PRETTY_PRINT));
     }
     else {
-      $totalRows = array_sum(array_column($results, 'rows_moved'));
       $shards = count(array_filter($results, fn($r) => ($r['rows_moved'] ?? 0) > 0));
       $io->success(sprintf('Archive complete: %s rows moved into %d shard(s)', number_format($totalRows), $shards));
     }
 
+    // Surface period failures through the exit code and the exception text:
+    // under -q (cron) the styled error output above is silenced, and an
+    // uncaught exception is the only thing that reaches the mail.
+    if (!empty($failed)) {
+      throw new \RuntimeException('Archive failed for ' . count($failed) . " period(s):\n  " . implode("\n  ", $failed));
+    }
+
     return 0;
+  }
+
+  /**
+   * Run VACUUM on the main database only when it is both useful and safe.
+   *
+   * Skipped when nothing was archived (no pages to reclaim) and when free
+   * disk space is under twice the database size: VACUUM copies the whole
+   * database into a temp file and then writes it all back through the WAL,
+   * so it needs roughly 2x the file size and otherwise fails with "database
+   * or disk is full" after hours of I/O, having filled the disk on the way.
+   * Freed pages are reused by later syncs regardless, so skipping only means
+   * the file does not shrink.
+   *
+   * @param int $rowsMoved Rows archived this run
+   * @param SymfonyStyle $io Output styler
+   * @param bool $jsonMode Suppress human output
+   * @return array{status: string, size_before?: int, size_after?: int, free_space?: int, free_pages?: int}
+   */
+  protected function reclaimSpace(int $rowsMoved, SymfonyStyle $io, bool $jsonMode): array
+  {
+    if (!$jsonMode) {
+      $io->section('Reclaiming space');
+    }
+    if ($rowsMoved === 0) {
+      if (!$jsonMode) {
+        $io->text('Nothing archived this run; VACUUM skipped.');
+      }
+      return ['status' => 'skipped_nothing_archived'];
+    }
+
+    $dbPath = $this->config->getDatabasePath();
+    clearstatcache(TRUE, $dbPath);
+    $sizeBefore = (int) filesize($dbPath);
+    $freeSpace = $this->freeDiskSpace($dbPath);
+    $freePages = (int) $this->database->query('PRAGMA freelist_count')->fetchColumn();
+
+    if ($freeSpace < 2 * $sizeBefore) {
+      if (!$jsonMode) {
+        $io->text(sprintf(
+          'VACUUM skipped: needs about %s free (twice the %s database), only %s available. %s free pages will be reused by future syncs.',
+          $this->humanBytes(2 * $sizeBefore),
+          $this->humanBytes($sizeBefore),
+          $this->humanBytes($freeSpace),
+          number_format($freePages)
+        ));
+      }
+      return [
+        'status' => 'skipped_low_disk',
+        'size_before' => $sizeBefore,
+        'free_space' => $freeSpace,
+        'free_pages' => $freePages,
+      ];
+    }
+
+    if (!$jsonMode) {
+      $io->text('Running VACUUM on main DB…');
+    }
+    $this->database->exec('VACUUM');
+    // PHP caches stat() results per path; without clearing, filesize() would
+    // return the pre-VACUUM size and report "saved 0 B" even when the file
+    // shrank substantially.
+    clearstatcache(TRUE, $dbPath);
+    $sizeAfter = (int) filesize($dbPath);
+    if (!$jsonMode) {
+      $io->text(sprintf('Main DB: %s → %s (saved %s)',
+        $this->humanBytes($sizeBefore),
+        $this->humanBytes($sizeAfter),
+        $this->humanBytes(max(0, $sizeBefore - $sizeAfter))
+      ));
+    }
+    return [
+      'status' => 'done',
+      'size_before' => $sizeBefore,
+      'size_after' => $sizeAfter,
+    ];
+  }
+
+  /**
+   * Free space on the volume holding the database, in bytes.
+   *
+   * @param string $dbPath Database file path
+   * @return int Free bytes (0 when the volume cannot be queried)
+   */
+  protected function freeDiskSpace(string $dbPath): int
+  {
+    $free = @disk_free_space(dirname($dbPath));
+    return $free === FALSE ? 0 : (int) $free;
   }
 
   /**
@@ -500,7 +583,11 @@ SQL
   protected function ensureShardSchema(string $alias): void
   {
     $this->database->createLogsTableLike($alias);
-    // Critical indexes for time-range and IP queries against shards.
+    // Critical indexes for time-range and IP queries against shards. The
+    // plain time index matters most: idx_time_method is partial, so without
+    // idx_time a time-bounded query (backup, wide-range search, deep dive)
+    // falls back to scanning the whole shard file over the network.
+    $this->database->exec("CREATE INDEX IF NOT EXISTS $alias.idx_time ON logs(time)");
     $this->database->exec("CREATE INDEX IF NOT EXISTS $alias.idx_time_method ON logs(time, req_method) WHERE req_method IS NOT NULL");
     $this->database->exec("CREATE INDEX IF NOT EXISTS $alias.idx_client_ip_time ON logs(client_ip, time) WHERE client_ip IS NOT NULL");
   }
