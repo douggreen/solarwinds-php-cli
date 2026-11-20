@@ -631,6 +631,21 @@ class ConfigurationService
   }
 
   /**
+   * Get the path of the archive run log.
+   *
+   * Every archive run appends one line here, success or failure, so a run
+   * that fails silently under cron (-q) still leaves a trace that sync:status
+   * can report. Kept next to the database on local disk, like the lock
+   * files, so it is writable even when the archive storage is not.
+   *
+   * @return string Absolute path to archive.log
+   */
+  public function getArchiveLogPath(): string
+  {
+    return dirname($this->getDatabasePath()) . '/archive.log';
+  }
+
+  /**
    * Get backup configuration with defaults.
    *
    * Backup writes one compressed JSON-lines file per UTC day of logs to

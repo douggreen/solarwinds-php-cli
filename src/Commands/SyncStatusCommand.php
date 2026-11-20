@@ -66,6 +66,11 @@ class SyncStatusCommand extends Command
         <info>solarwinds sync:status --gaps-only</info> # Just the real holes, one per line
         <info>solarwinds sync:status --history</info>   # Add recent sync activity
         <info>solarwinds sync:status --json</info>      # Machine-readable output
+
+        Exits 1 when something needs attention: the latest log is more than
+        two hours old, a hole is past the API retention window, or the
+        archive is unreachable, failed, or behind. Exits 0 otherwise, so a
+        scheduled run can alert on the exit code alone (with -q for silence).
       ")
       ->addOption('json', NULL, InputOption::VALUE_NONE, 'Output as JSON')
       ->addOption('gaps-only', NULL, InputOption::VALUE_NONE, 'Print only genuine holes, one per line')
@@ -89,9 +94,13 @@ class SyncStatusCommand extends Command
 
     $data = $this->collect($history);
 
+    // Exit code carries the verdict in every output mode so a scheduled
+    // check needs nothing but the status.
+    $exit = $data['healthy'] ? 0 : 1;
+
     if ($json) {
       $output->writeln(json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
-      return 0;
+      return $exit;
     }
 
     $io = new SymfonyStyle($input, $output);
@@ -101,7 +110,7 @@ class SyncStatusCommand extends Command
     else {
       $this->renderHealth($io, $data, $history);
     }
-    return 0;
+    return $exit;
   }
 
   /**
@@ -160,13 +169,137 @@ class SyncStatusCommand extends Command
         'refetchable_after_time' => $now - $retentionSeconds,
         'refetchable_after_iso' => gmdate('Y-m-d\TH:i:s\Z', $now - $retentionSeconds),
       ],
+      'archive' => $this->collectArchiveHealth($summary['local']['earliest'] ?? NULL, $now),
     ];
+
+    // One flat list of everything wrong, for the exit code and for scripts
+    // that would rather not re-derive the thresholds from the fields above.
+    $problems = [];
+    if ($summary['has_data'] && $data['coverage']['fresh_seconds'] !== NULL && $data['coverage']['fresh_seconds'] > 7200) {
+      $problems[] = 'stale: last log ' . $this->humanDuration($data['coverage']['fresh_seconds']) . ' ago';
+    }
+    foreach ($holes as $hole) {
+      if (!$hole['refillable']) {
+        $problems[] = sprintf('permanent hole %s to %s', $hole['start_iso'], $hole['end_iso']);
+      }
+    }
+    foreach ($data['archive']['problems'] as $problem) {
+      $problems[] = $problem;
+    }
+    $data['problems'] = $problems;
+    $data['healthy'] = $problems === [];
 
     if ($history) {
       $data['history'] = $this->collectHistory();
     }
 
     return $data;
+  }
+
+  /**
+   * Gather archive health: is storage reachable, how did the last run go,
+   * and has the local tier grown past what the keep window allows.
+   *
+   * The three signals are independent so each failure mode shows up on its
+   * own. Storage can vanish (a lost mount) while the log still says ok;
+   * the log can say error while storage is back; and the local tier can be
+   * oversized with no log at all when the cron entry itself is gone.
+   *
+   * The local-age threshold is local_keep_days plus two shard periods, not
+   * a multiple of keep days: a period only moves once it is entirely past
+   * the window, so a healthy local tier legitimately holds keep_days plus
+   * most of one period. Two periods of slack means a single missed run is
+   * not an alarm, but a second one is.
+   *
+   * @param int|null $localEarliest Oldest timestamp in the local logs table
+   * @param int $now Current time
+   * @return array{enabled: bool, storage_path: string, storage_available: bool|null, log_path: string, last_run_time: int|null, last_run_status: string|null, last_run_detail: string|null, last_run_age_seconds: int|null, local_age_days: int|null, local_age_limit_days: int|null, problems: string[]}
+   */
+  protected function collectArchiveHealth(?int $localEarliest, int $now): array
+  {
+    $cfg = $this->config->getArchiveConfig();
+    $logPath = $this->config->getArchiveLogPath();
+    $health = [
+      'enabled' => $cfg['enabled'],
+      'storage_path' => $cfg['longterm_storage'],
+      'storage_available' => NULL,
+      'log_path' => $logPath,
+      'last_run_time' => NULL,
+      'last_run_status' => NULL,
+      'last_run_detail' => NULL,
+      'last_run_age_seconds' => NULL,
+      'local_age_days' => NULL,
+      'local_age_limit_days' => NULL,
+      'problems' => [],
+    ];
+    if (!$cfg['enabled']) {
+      return $health;
+    }
+
+    $health['storage_available'] = $cfg['longterm_storage'] !== '' && is_dir($cfg['longterm_storage']);
+    if (!$health['storage_available']) {
+      $health['problems'][] = 'archive storage unavailable';
+    }
+
+    // Last line of the run log: "<iso> <status> <detail>".
+    $last = $this->lastArchiveLogLine($logPath);
+    if ($last !== NULL && preg_match('/^(\S+)\s+(\S+)\s*(.*)$/', $last, $m)) {
+      $time = strtotime($m[1]);
+      if ($time !== FALSE) {
+        $health['last_run_time'] = $time;
+        $health['last_run_age_seconds'] = max(0, $now - $time);
+      }
+      $health['last_run_status'] = $m[2];
+      $health['last_run_detail'] = $m[3] !== '' ? $m[3] : NULL;
+    }
+    if ($health['last_run_status'] === 'error') {
+      $health['problems'][] = 'last archive run failed';
+    }
+    // The cron runs nightly; two missed nights means the entry is gone or
+    // the machine was off, and either way nothing is trimming the local tier.
+    elseif ($health['last_run_time'] === NULL || $health['last_run_age_seconds'] > 2 * 86400) {
+      $health['problems'][] = $health['last_run_time'] === NULL
+        ? 'archive has never run'
+        : 'archive not run in ' . $this->humanDuration($health['last_run_age_seconds']);
+    }
+
+    if ($localEarliest !== NULL) {
+      $periodDays = $cfg['shard_period'] === 'weekly' ? 7 : 31;
+      $health['local_age_days'] = (int) floor(($now - $localEarliest) / 86400);
+      $health['local_age_limit_days'] = $cfg['local_keep_days'] + 2 * $periodDays;
+      if ($health['local_age_days'] > $health['local_age_limit_days']) {
+        $health['problems'][] = sprintf(
+          'archive behind: local holds %d days (keep %d)',
+          $health['local_age_days'],
+          $cfg['local_keep_days']
+        );
+      }
+    }
+
+    return $health;
+  }
+
+  /**
+   * Read the last non-empty line of the archive log without loading it all.
+   *
+   * @param string $path Log file path
+   * @return string|null The line, or NULL when the file is missing or empty
+   */
+  protected function lastArchiveLogLine(string $path): ?string
+  {
+    if (!is_file($path) || filesize($path) === 0) {
+      return NULL;
+    }
+    $fh = fopen($path, 'r');
+    if ($fh === FALSE) {
+      return NULL;
+    }
+    // Lines are short; the last 4 KB holds the final one with room to spare.
+    fseek($fh, -min(4096, filesize($path)), SEEK_END);
+    $tail = stream_get_contents($fh);
+    fclose($fh);
+    $lines = array_values(array_filter(array_map('trim', explode("\n", (string) $tail)), 'strlen'));
+    return $lines === [] ? NULL : end($lines);
   }
 
   /**
@@ -223,7 +356,7 @@ SQL
     }
 
     // Status verdict first — the one thing you actually check at a glance.
-    $io->writeln('  <info>Status</info>   ' . $this->healthLine($cov));
+    $io->writeln('  <info>Status</info>   ' . $this->healthLine($cov, $data['archive']));
 
     // Span duration and the human-readable date range, on separate lines.
     $io->writeln('  <info>Spans</info>    ' . $this->humanDuration($cov['span_seconds']));
@@ -257,6 +390,24 @@ SQL
         $this->humanDate($cov['archived_latest_time']),
         $cov['archive_path']
       ));
+    }
+
+    // Last archive run, from the run log. Shown whenever archiving is on,
+    // including when it has never run, since that absence is itself news.
+    $arc = $data['archive'];
+    if ($arc['enabled']) {
+      if ($arc['last_run_time'] === NULL) {
+        $io->writeln('  <info>Last run</info> <comment>no archive run recorded</comment> (' . $arc['log_path'] . ')');
+      }
+      else {
+        $tag = $arc['last_run_status'] === 'ok' ? 'ok' : '<error>' . $arc['last_run_status'] . '</error>';
+        $io->writeln(sprintf(
+          '  <info>Last run</info> %s, %s%s',
+          $this->humanDate($arc['last_run_time']),
+          $tag,
+          $arc['last_run_detail'] !== NULL ? ' — ' . $arc['last_run_detail'] : ''
+        ));
+      }
     }
 
     // Only when there are real holes do we list them and explain the refill
@@ -299,9 +450,10 @@ SQL
    * Build the one-line health verdict combining contiguity and freshness.
    *
    * @param array $cov The 'coverage' sub-array from collect()
+   * @param array $archive The 'archive' sub-array from collect()
    * @return string A pango-marked-up status string
    */
-  protected function healthLine(array $cov): string
+  protected function healthLine(array $cov, array $archive = []): string
   {
     $parts = [];
 
@@ -333,6 +485,11 @@ SQL
     }
     else {
       $parts[] = sprintf('<info>current</info> (last log %s ago)', $this->humanDuration($fresh));
+    }
+
+    // Archive problems ride on the same line so the one glance covers them.
+    foreach ($archive['problems'] ?? [] as $problem) {
+      $parts[] = '<error>⚠ ' . $problem . '</error>';
     }
 
     return implode(', ', $parts);

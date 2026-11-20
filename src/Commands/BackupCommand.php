@@ -106,13 +106,13 @@ class BackupCommand extends Command
       $io->error('backup.storage is not configured.');
       return 1;
     }
+    // Thrown, not returned: under -q (cron) only an uncaught exception
+    // produces output, and output is what makes cron send mail.
     if (!is_dir($cfg['storage'])) {
-      $io->error(sprintf('Backup storage not available at %s — mount the volume or correct configuration.', $cfg['storage']));
-      return 1;
+      throw new \RuntimeException(sprintf('Backup storage not available at %s — mount the volume or correct configuration.', $cfg['storage']));
     }
     if (!is_writable($cfg['storage'])) {
-      $io->error(sprintf('Backup storage at %s is not writable.', $cfg['storage']));
-      return 1;
+      throw new \RuntimeException(sprintf('Backup storage at %s is not writable.', $cfg['storage']));
     }
     if ($maxDays !== NULL && $maxDays < 1) {
       $io->error("--days must be at least 1 (got $maxDays)");

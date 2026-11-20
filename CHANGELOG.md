@@ -33,6 +33,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Removed: `--summary-only` (summary is default behavior)
 
 ### Added
+- Archive run log (`~/.solarwinds/archive.log`): every real `archive` run appends one `ok`/`skipped`/`error` line, so failures under cron `-q` leave a trace
+- `sync:status` exits 1 when the data is stale, a hole is permanent, or the archive needs attention, and lists the reasons under `problems` in `--json`; scheduled checks can alert on the exit code alone
+- `sync:status` reports archive health: unreachable storage, a failed or missing recent run, and a local tier older than `local_keep_days` plus two shard periods; `--json` carries the same under `archive`
 - Upgraded to Symfony Console 7.3.6
 - Help output reduced from 770 lines to 141 lines (82% reduction)
 - Multi-value option support for filters (e.g., `--show-type=xss --show-type=sqli`)

@@ -121,3 +121,49 @@ exclusive-lock window during VACUUM is the thing to keep clear):
 Most nights this is a no-op (no whole period has newly aged out); the actual
 move happens about once per `shard_period`. Keeping it nightly gives retry
 resilience — if a run fails, the next night tries again.
+
+## Run log and health checks
+
+Under `-q` a failed run prints nothing, and on a Mac without working local
+mail it mails nothing either. The archive therefore appends one line to
+`archive.log`, next to the database (`~/.solarwinds/archive.log` by default),
+on every real run:
+
+```
+2026-11-20T12:29:07Z ok 17,672,591 rows moved into 8 shard(s)
+2026-11-19T09:05:02Z error storage not available at /path/to/archive
+```
+
+The status is `ok`, `skipped` (maintenance lock held) or `error`. Dry runs
+are not logged.
+
+`solarwinds sync:status` reads that log and the archive configuration and
+adds any of these to its status line, with the last run shown on its own
+line:
+
+- `archive storage unavailable`: `longterm_storage` is not a directory, which
+  on a network share means the mount is gone.
+- `last archive run failed`: the newest log line is an `error`.
+- `archive has never run` / `archive not run in N days`: no log line, or the
+  newest is older than two days (the cron is nightly).
+- `archive behind: local holds N days (keep M)`: the oldest local row is
+  older than `local_keep_days` plus two shard periods. A healthy local tier
+  holds up to `local_keep_days` plus most of one period, so two periods of
+  slack means one missed move is tolerated and a second is flagged.
+
+`sync:status` also exits 1 whenever any of these (or stale data, or a
+permanent hole) is present. Under `-q` it prints nothing either way, so the
+cron idiom is to run it quietly and rerun it loudly on failure, which mails
+the report only on bad days:
+
+```cron
+55 4 * * *  solarwinds sync:status -n -q || solarwinds sync:status -n
+```
+
+A missing or unwritable storage path makes `archive` and `backup` throw
+rather than return, because under `-q` an uncaught exception is the only
+output cron sees, and output is what makes cron send mail.
+
+These were added after the NAS mount silently disappeared for eight weeks
+(a macOS update rewrote `/etc/auto_master`), during which every nightly run
+failed quietly and the local database tripled in size.

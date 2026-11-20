@@ -47,6 +47,13 @@ class ArchiveCommand extends Command
   protected LockService $lock;
 
   /**
+   * Whether the current run is a dry run (dry runs are not logged).
+   *
+   * @var bool
+   */
+  protected bool $dryRun = FALSE;
+
+  /**
    * Constructor.
    *
    * Initializes configuration and database services. The archive command
@@ -98,27 +105,34 @@ class ArchiveCommand extends Command
     $io = new SymfonyStyle($input, $output);
     $json = (bool) $input->getOption('json');
     $dryRun = (bool) $input->getOption('dry-run');
+    $this->dryRun = $dryRun;
 
     $cfg = $this->config->getArchiveConfig();
 
     if (!$cfg['enabled']) {
       $io->error('archive.enabled is FALSE in configuration. Enable it in ~/.solarwinds.yml first.');
+      $this->logRun('error', 'archive.enabled is FALSE');
       return 1;
     }
 
     if ($cfg['longterm_storage'] === '') {
       $io->error('archive.longterm_storage is not configured.');
+      $this->logRun('error', 'archive.longterm_storage is not configured');
       return 1;
     }
 
+    // Storage checks throw rather than return: under -q (cron) a styled
+    // error prints nothing, and an uncaught exception is the only output
+    // that reaches the cron mail. These are the failures that happen on
+    // their own (a lost mount), as opposed to the config mistakes above.
     if (!is_dir($cfg['longterm_storage'])) {
-      $io->error(sprintf('Archive storage not available at %s — mount the volume or correct configuration.', $cfg['longterm_storage']));
-      return 1;
+      $this->logRun('error', 'storage not available at ' . $cfg['longterm_storage']);
+      throw new \RuntimeException(sprintf('Archive storage not available at %s — mount the volume or correct configuration.', $cfg['longterm_storage']));
     }
 
     if (!is_writable($cfg['longterm_storage'])) {
-      $io->error(sprintf('Archive storage at %s is not writable.', $cfg['longterm_storage']));
-      return 1;
+      $this->logRun('error', 'storage not writable at ' . $cfg['longterm_storage']);
+      throw new \RuntimeException(sprintf('Archive storage at %s is not writable.', $cfg['longterm_storage']));
     }
 
     $keepDaysOverride = $input->getOption('keep-days');
@@ -126,6 +140,7 @@ class ArchiveCommand extends Command
 
     if ($keepDays < 1) {
       $io->error("keep-days must be at least 1 (got $keepDays)");
+      $this->logRun('error', "keep-days must be at least 1 (got $keepDays)");
       return 1;
     }
 
@@ -150,6 +165,7 @@ class ArchiveCommand extends Command
       $lockHandle = $this->lock->acquire('db-maintenance', TRUE, 300);
       if ($lockHandle === NULL) {
         $io->error('Could not acquire the maintenance lock (a sync or another archive is running). Try again later.');
+        $this->logRun('skipped', 'maintenance lock held by a sync or another archive');
         return 1;
       }
     }
@@ -168,6 +184,7 @@ class ArchiveCommand extends Command
       else {
         $io->success('No logs older than the cutoff — nothing to archive.');
       }
+      $this->logRun('ok', 'nothing to archive');
       return 0;
     }
 
@@ -200,8 +217,8 @@ class ArchiveCommand extends Command
     if ($json) {
       $output->writeln(json_encode(['results' => $results, 'vacuum' => $vacuum], JSON_PRETTY_PRINT));
     }
-    else {
-      $shards = count(array_filter($results, fn($r) => ($r['rows_moved'] ?? 0) > 0));
+    $shards = count(array_filter($results, fn($r) => ($r['rows_moved'] ?? 0) > 0));
+    if (!$json) {
       $io->success(sprintf('Archive complete: %s rows moved into %d shard(s)', number_format($totalRows), $shards));
     }
 
@@ -209,10 +226,37 @@ class ArchiveCommand extends Command
     // under -q (cron) the styled error output above is silenced, and an
     // uncaught exception is the only thing that reaches the mail.
     if (!empty($failed)) {
+      $this->logRun('error', 'failed for ' . count($failed) . ' period(s): ' . implode('; ', $failed));
       throw new \RuntimeException('Archive failed for ' . count($failed) . " period(s):\n  " . implode("\n  ", $failed));
     }
 
+    $this->logRun('ok', sprintf('%s rows moved into %d shard(s)', number_format($totalRows), $shards));
     return 0;
+  }
+
+  /**
+   * Append one line for this run to the archive log.
+   *
+   * The log is the one channel that survives cron's -q: a run that cannot
+   * reach its storage prints nothing and mails nothing, so without this
+   * record sync:status has no way to tell a quiet night from a broken one.
+   * Dry runs are not logged. Logging never fails the run.
+   *
+   * @param string $status One of ok, skipped, error
+   * @param string $detail Short description; newlines are flattened
+   */
+  protected function logRun(string $status, string $detail): void
+  {
+    if ($this->dryRun) {
+      return;
+    }
+    $line = sprintf(
+      "%s %s %s\n",
+      gmdate('Y-m-d\TH:i:s\Z'),
+      $status,
+      preg_replace('/\s+/', ' ', trim($detail))
+    );
+    @file_put_contents($this->config->getArchiveLogPath(), $line, FILE_APPEND | LOCK_EX);
   }
 
   /**

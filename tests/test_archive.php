@@ -362,9 +362,63 @@ $assert('VACUUM reported as skipped for low disk', ($lowOut['vacuum']['status'] 
 $assert('the period itself was archived', ($lowOut['results'][0]['status'] ?? '') === 'archived');
 echo "\n";
 
+// === Test 8: Every run leaves one line in archive.log, failures included ===
+echo "=== Test 8: Run log ===\n";
+$logDir = '/tmp/solarwinds-archive-test-log-' . uniqid();
+mkdir($logDir, 0755, TRUE);
+$logConfig = clone $mockConfig;
+(function() use ($logConfig, $logDir) {
+  $r = new ReflectionObject($logConfig);
+  $r->getProperty('testDbPath')->setValue($logConfig, "$logDir/main.db");
+  // Storage that does not exist: the pre-flight check must fail and log it.
+  $r->getProperty('storageDir')->setValue($logConfig, "$logDir/missing-storage");
+})();
+$logDb = new DatabaseService($logConfig);
+$logCmd = new class($logConfig, $logDb) extends ArchiveCommand {
+  /**
+   * Inject the mocked config and database into the command under test.
+   */
+  public function __construct(ConfigurationService $config, DatabaseService $database) {
+    parent::__construct();
+    $this->config = $config;
+    $this->database = $database;
+    $this->lock = new LockService($config);
+  }
+};
+$logTester = new CommandTester($logCmd);
+$logThrew = NULL;
+try {
+  $logTester->execute([]);
+}
+catch (RuntimeException $e) {
+  $logThrew = $e->getMessage();
+}
+$logPath = $logConfig->getArchiveLogPath();
+$assert('unavailable storage throws (output under cron -q)', $logThrew !== NULL && str_contains($logThrew, 'not available'), (string) $logThrew);
+$assert('archive.log sits next to the database', $logPath === "$logDir/archive.log", $logPath);
+$logLines = is_file($logPath) ? array_values(array_filter(explode("\n", file_get_contents($logPath)), 'strlen')) : [];
+$assert('one line written for the failed run', count($logLines) === 1, count($logLines) . ' lines');
+$assert('line records status error and the storage path', count($logLines) === 1 && preg_match('/^\d{4}-\d{2}-\d{2}T\S+ error storage not available at /', $logLines[0]) === 1, $logLines[0] ?? '');
+// A dry run must not add a line.
+try {
+  $logTester->execute(['--dry-run' => TRUE]);
+}
+catch (RuntimeException $e) {
+  // Storage is still missing; the throw is expected.
+}
+$logLines = array_values(array_filter(explode("\n", file_get_contents($logPath)), 'strlen'));
+$assert('dry run is not logged', count($logLines) === 1, count($logLines) . ' lines');
+// With storage present and nothing old enough, the run logs ok.
+mkdir("$logDir/missing-storage", 0755, TRUE);
+$logExit = $logTester->execute([]);
+$logLines = array_values(array_filter(explode("\n", file_get_contents($logPath)), 'strlen'));
+$assert('empty run exits zero', $logExit === 0, "got $logExit");
+$assert('empty run appends an ok line', count($logLines) === 2 && str_contains($logLines[1], ' ok nothing to archive'), end($logLines));
+echo "\n";
+
 // === Cleanup ===
 echo "=== Cleanup ===\n";
-foreach ([$failDir, $lowDir] as $d) {
+foreach ([$failDir, $lowDir, $logDir] as $d) {
   $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($d, FilesystemIterator::SKIP_DOTS), RecursiveIteratorIterator::CHILD_FIRST);
   foreach ($it as $f) {
     $f->isDir() ? @rmdir($f->getPathname()) : @unlink($f->getPathname());
