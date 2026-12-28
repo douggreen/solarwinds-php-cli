@@ -297,11 +297,8 @@ SQL
     );
 
     // Delete failed/interrupted/in_progress rows whose exact (start_time,
-    // end_time) range already has a completed sibling. Otherwise the
-    // auto-complete UPDATE below would try to flip these to 'completed' and
-    // collide with the unique index on (start_time, end_time, status). This
-    // happens normally whenever a chunk fails and is successfully reclaimed
-    // by a later sync — the old failed row becomes redundant.
+    // end_time) range already has a completed sibling: a later sync
+    // reclaimed the chunk, so the old row is redundant.
     $this->database->exec(<<<'SQL'
 DELETE FROM sync_ranges
 WHERE status IN ('failed', 'interrupted', 'in_progress')
@@ -315,60 +312,35 @@ WHERE status IN ('failed', 'interrupted', 'in_progress')
 SQL
     );
 
-    // Second, auto-complete incomplete syncs that now have data.
-    // Check if the time range has actual log data - if so, mark as completed.
-    // This includes 'in_progress' syncs that were filled by subsequent syncs.
+    // Second, delete failed and interrupted rows whose whole range is now
+    // covered by completed syncs. Anything less stays, so the gap is fetched.
     //
     // IMPORTANT: drain all SELECT results into arrays BEFORE running the
-    // closing UPDATE. An open cursor holds an implicit read transaction, and
+    // closing DELETE. An open cursor holds an implicit read transaction, and
     // SQLite refuses to upgrade a read txn to a write txn while another
     // process holds the writer lock — it returns SQLITE_BUSY immediately
     // (no busy_timeout retry, because retrying could deadlock). The only
-    // way the closing UPDATE can wait on busy_timeout is if no read cursors
+    // way the closing DELETE can wait on busy_timeout is if no read cursors
     // are open when it starts.
     $incompleteStmt = $this->database->query(<<<'SQL'
 SELECT id, start_time, end_time FROM sync_ranges
-WHERE status IN ('failed', 'interrupted', 'in_progress')
+WHERE status IN ('failed', 'interrupted')
 ORDER BY started_at DESC
 SQL
     );
     $incomplete = $incompleteStmt->fetchAll(PDO::FETCH_ASSOC);
     $incompleteStmt = NULL;
 
-    $toComplete = [];
+    $covered = [];
     foreach ($incomplete as $sync) {
-      // Check if this range has any log data
-      $checkStmt = $this->database->prepare(<<<'SQL'
-SELECT COUNT(*) as count FROM logs
-WHERE time >= :start AND time <= :end
-LIMIT 1
-SQL
-      );
-      $checkStmt->execute([
-        ':start' => $sync['start_time'],
-        ':end' => $sync['end_time'],
-      ]);
-      $result = $checkStmt->fetch(PDO::FETCH_ASSOC);
-      $checkStmt->closeCursor();
-
-      // If we have data for this range, mark it for completion
-      if ($result['count'] > 0) {
-        $toComplete[] = $sync['id'];
+      if ($this->isCoveredByCompletedRanges((int) $sync['start_time'], (int) $sync['end_time'])) {
+        $covered[] = (int) $sync['id'];
       }
     }
-    $checkStmt = NULL;
 
-    // Mark all recovered syncs as completed
-    if (!empty($toComplete)) {
-      $ids = implode(',', $toComplete);
-      $this->database->exec(<<<SQL
-UPDATE sync_ranges
-SET status = 'completed',
-    completed_at = CURRENT_TIMESTAMP,
-    error_message = 'Auto-completed: data recovered by subsequent sync'
-WHERE id IN ($ids)
-SQL
-      );
+    if (!empty($covered)) {
+      $ids = implode(',', $covered);
+      $this->database->exec("DELETE FROM sync_ranges WHERE id IN ($ids)");
     }
 
     $stmt = $this->database->query(<<<'SQL'
@@ -379,6 +351,37 @@ SQL
     );
 
     return $stmt->fetchAll(PDO::FETCH_ASSOC);
+  }
+
+  /**
+   * Check whether completed syncs cover every second of a range.
+   *
+   * A failed attempt may have fetched part of its range before it stopped,
+   * so finding log data inside the range does not show the range is whole.
+   * Only completed syncs do.
+   *
+   * @param int $start Range start (unix timestamp)
+   * @param int $end Range end (unix timestamp)
+   * @return bool TRUE when no part of the range is left to sync
+   */
+  protected function isCoveredByCompletedRanges(int $start, int $end): bool
+  {
+    $stmt = $this->database->prepare(<<<'SQL'
+SELECT start_time, end_time
+FROM sync_ranges
+WHERE status = 'completed'
+  AND CAST(start_time AS INTEGER) < :end
+  AND CAST(end_time AS INTEGER) > :start
+SQL
+    );
+    $stmt->execute([
+      ':start' => $start,
+      ':end' => $end,
+    ]);
+    $completed = $stmt->fetchAll(PDO::FETCH_ASSOC);
+    $stmt = NULL;
+
+    return empty($this->subtractActiveRanges($start, $end, $completed));
   }
 
   /**

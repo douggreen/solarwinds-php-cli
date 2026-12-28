@@ -12,6 +12,7 @@ namespace SolarWinds\Commands;
 
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Input\InputOption;
+use Symfony\Component\Console\Output\ConsoleOutputInterface;
 use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Console\Style\SymfonyStyle;
 
@@ -138,8 +139,24 @@ class SyncCommand extends BaseSolarWindsCommand
       return 0;
     }
     catch (\Exception $e) {
-      $this->io->error($e->getMessage());
+      $this->reportFailure($output, $e->getMessage());
       return 1;
+    }
+  }
+
+  /**
+   * Report a failed sync, on stderr too when the run is quiet.
+   *
+   * Cron runs the sync with --quiet, which hides the normal error block. A
+   * line on stderr at quiet verbosity still gets out, so cron mails it.
+   */
+  protected function reportFailure(OutputInterface $output, string $message): void
+  {
+    $this->io->error($message);
+
+    if ($output->isQuiet()) {
+      $stderr = $output instanceof ConsoleOutputInterface ? $output->getErrorOutput() : $output;
+      $stderr->writeln('solarwinds sync failed: ' . $message, OutputInterface::VERBOSITY_QUIET);
     }
   }
 
